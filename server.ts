@@ -1529,17 +1529,23 @@ app.get('/api/ai/health', (req, res) => {
 });
 
 const getServerAi = () => {
-    // Check all possible env vars for the key
-    const apiKey = process.env.GEMINI_API_KEY || process.env.API_KEY || process.env.VITE_GEMINI_API_KEY;
+    // Check all possible env vars for the key, making sure they are not just empty strings
+    const geminiKey = process.env.GEMINI_API_KEY?.trim();
+    const apiKeyVal = process.env.API_KEY?.trim();
+    const viteKey = process.env.VITE_GEMINI_API_KEY?.trim();
+
+    const apiKey = geminiKey || apiKeyVal || viteKey;
     
     if (!apiKey) {
-      console.warn('[AI] ERROR: No Gemini API key found in environment variables.');
+      console.warn('[AI] ERROR: No Gemini API key found in any environment variable (GEMINI_API_KEY, API_KEY, VITE_GEMINI_API_KEY).');
     } else {
       const keyPrefix = apiKey.substring(0, 4);
       const keySuffix = apiKey.length > 8 ? apiKey.substring(apiKey.length - 4) : '****';
-      console.log(`[AI] Initializing GoogleGenAI with key: ${keyPrefix}...${keySuffix}`);
+      const source = geminiKey ? 'GEMINI_API_KEY' : apiKeyVal ? 'API_KEY' : 'VITE_GEMINI_API_KEY';
+      console.log(`[AI] Initializing GoogleGenAI. Key length: ${apiKey.length}, Prefix: ${keyPrefix}, Source: ${source}`);
     }
 
+    // Default to 'MISSING_KEY' only if absolutely nothing found, but ensure we don't pass an empty string
     return new GoogleGenAI({ apiKey: apiKey || 'MISSING_KEY' });
   };
 
@@ -1550,14 +1556,15 @@ const getServerAi = () => {
       const ai = getServerAi();
       const input =
         typeof prompt === 'string'
-          ? prompt
+          ? [{ role: 'user', parts: [{ text: prompt }] }]
           : [
-              ...(Array.isArray(history) ? history : []),
-              ...(typeof messageText === 'string' ? [{ role: 'user', parts: [{ text: messageText }] }] : [])
+               ...(Array.isArray(history) ? history : []),
+               ...(typeof messageText === 'string' ? [{ role: 'user', parts: [{ text: messageText }] }] : [])
             ];
 
+      // Use a model that was confirmed to exist and work in the list (gemini-2.5-flash)
       const response = await ai.models.generateContent({
-        model: 'gemini-3-flash-preview',
+        model: 'gemini-2.5-flash',
         contents: input,
         config: typeof systemInstruction === 'string' && systemInstruction.trim()
           ? { systemInstruction }
@@ -1567,7 +1574,13 @@ const getServerAi = () => {
       return res.json({ text: response.text || '' });
     } catch (e: any) {
       console.error('[AI GENERATE ERROR]', e);
-      return res.status(500).json({ error: e.message || 'AI generation failed' });
+      // Detailed error reporting to help debug "API key not valid"
+      const status = e.status || 500;
+      return res.status(status).json({ 
+        error: e.message || 'AI generation failed',
+        details: e.details || undefined,
+        code: e.code || undefined
+      });
     }
   });
 
@@ -1579,7 +1592,10 @@ const getServerAi = () => {
       const ai = getServerAi();
       const response = await ai.models.generateContent({
         model: 'gemini-3.1-flash-tts-preview',
-        contents: [{ parts: [{ text: `Speak this as a warm, professional human career coach: ${text}` }] }],
+        contents: [{ 
+          role: 'user',
+          parts: [{ text: `Speak this as a warm, professional human career coach: ${text}` }] 
+        }],
         config: {
           responseModalities: [Modality.AUDIO],
           speechConfig: {
@@ -1605,10 +1621,15 @@ const getServerAi = () => {
 
       const ai = getServerAi();
       const response = await ai.models.generateContent({
-        model: 'gemini-3-flash-preview',
+        model: 'gemini-2.5-flash',
         contents: [
-          { inlineData: { mimeType, data: base64Audio } },
-          { text: 'Transcribe the audio exactly. If no speech, return empty string.' }
+          {
+            role: 'user',
+            parts: [
+              { inlineData: { mimeType, data: base64Audio } },
+              { text: 'Transcribe the audio exactly. If no speech, return empty string.' }
+            ]
+          }
         ]
       });
 
